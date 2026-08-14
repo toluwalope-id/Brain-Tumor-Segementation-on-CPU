@@ -1,117 +1,54 @@
 # 3D Glioma Segmentation with U-Net
 
-A deep learning web application for automated 3D glioma segmentation from multimodal brain MRI scans using a 3D U-Net architecture.
+A deep learning-based 3D brain tumor segmentation application developed for segmenting glioma regions from multi-modal MRI scans. The project uses a 3D U-Net architecture trained on the BraTS-Africa dataset and provides an interactive Streamlit application for inference on NIfTI-format MRI scans.
 
-The application accepts four MRI modalities in NIfTI format — T1-weighted, T1-contrast enhanced (T1c), T2-weighted, and T2-FLAIR — and produces a predicted tumour segmentation using a trained 3D U-Net model.
+## Live Application
 
-## 🚀 Live Demo
+The trained segmentation model is deployed as an interactive Streamlit application:
 
-**Streamlit App:**  
-[Launch the application](https://brain-tumor-segementation-on-cpu-hq5fly24zawhc3anteslsr.streamlit.app/)
+[Launch the Live Application](https://brain-tumor-segementation-on-cpu-hq5fly24zawhc3anteslsr.streamlit.app/)
 
-**GitHub Repository:**  
-https://github.com/toluwalope-id/Brain-Tumor-Segementation-on-CPU
+The application accepts four MRI modalities:
 
----
+- T1-weighted (T1)
+- T1-weighted contrast-enhanced (T1ce)
+- T2-weighted (T2)
+- T2-FLAIR (T2-FLAIR)
 
-## 📌 Project Overview
-
-Glioma segmentation is an important step in brain tumour analysis because accurately identifying tumour regions from MRI scans can support subsequent assessment and research.
-
-This project implements a 3D U-Net-based segmentation pipeline designed to process multimodal MRI volumes and classify voxels into four classes:
-
-| Class | Label | Description |
-|---|---:|---|
-| Background | 0 | Non-tumour tissue |
-| NETC | 1 | Necrotic / non-enhancing tumour core |
-| SNFH | 2 | Surrounding non-enhancing FLAIR hyperintensity |
-| ET | 3 | Enhancing tumour |
-
-The trained model operates on 3D image patches of:
-
-`96 × 96 × 96 × 4`
-
-where the four channels correspond to the four MRI modalities.
+Users can upload the four NIfTI MRI volumes and obtain a predicted tumor segmentation.
 
 ---
 
-## 🧠 Model Architecture
+## Project Overview
 
-The project uses a **3D U-Net** architecture for volumetric medical image segmentation.
+Glioma segmentation involves identifying and delineating tumor regions from brain MRI scans. This project implements an end-to-end workflow covering MRI preprocessing, data preparation, 3D U-Net model development, model training, quantitative evaluation, and deployment.
 
-The model was trained using a combined loss function consisting of:
+The workflow consists of:
 
-- Dice Loss
-- Categorical Focal Loss
-
-This combination was selected to emphasize segmentation overlap while addressing class imbalance during training.
-
-### Optimizer
-
-The model was trained using the **Nadam optimizer** with:
-
-- Learning rate: `0.001`
-- Gradient clipping: `clipnorm=1.0`
-
-### Training strategy
-
-The training pipeline incorporates:
-
-- Batch-based data loading
-- Training and validation data generators
-- Patch-based 3D processing
-- Early stopping
-- Model checkpointing
-- Learning-rate reduction when validation loss plateaus
-- Resource monitoring during training
-
-The model was trained for up to **100 epochs** with a batch size of **2**.
+1. MRI preprocessing and preparation
+2. Dataset organization and train/validation/test splitting
+3. 3D patch extraction and data augmentation
+4. 3D U-Net model training
+5. Region-specific model evaluation
+6. Visualization of segmentation predictions
+7. Deployment of the trained model as a Streamlit application
 
 ---
 
-## 📊 Model Evaluation
+## Dataset
 
-Model performance was evaluated using region-specific:
+The project uses the **BraTS-Africa** dataset for model development.
 
-- Dice Score
-- Intersection over Union (IoU)
-- 95th percentile Hausdorff Distance (HD95)
+The MRI data consist of four imaging modalities per subject:
 
-Evaluation was performed for:
+- T1
+- T1ce
+- T2
+- T2-FLAIR
 
-- Enhancing Tumour (ET)
-- Non-enhancing Tumour Core (NETC)
-- Surrounding FLAIR Hyperintensity (SNFH)
-- Whole Tumour (WT)
+The dataset was processed into NumPy arrays for efficient model training.
 
-The evaluation pipeline also generates visual comparisons between the ground-truth segmentation and model predictions.
-
-> Evaluation results reported here correspond to the trained model and evaluation procedure implemented in this repository.
-
----
-
-## ⚙️ Technologies
-
-The project was implemented using:
-
-- Python
-- TensorFlow / Keras
-- NumPy
-- NiBabel
-- Matplotlib
-- Streamlit
-
----
-
-## 📂 Repository Structure
+The original MRI volumes have a spatial shape of:
 
 ```text
-Brain-Tumor-Segementation-on-CPU/
-│
-├── app.py
-├── requirements.txt
-├── README.md
-│
-└── screenshots/
-    ├── uploaded-mri.png
-    └── segmentation-result.png
+240 × 240 × 155
