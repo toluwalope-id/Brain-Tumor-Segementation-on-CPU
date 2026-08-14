@@ -1,76 +1,137 @@
-import streamlit as st
-import nibabel as nib
-import numpy as np
 import os
-import tempfile
-import time
-import matplotlib.pyplot as plt
-import tensorflow as tf
-
-from tensorflow.keras.models import load_model
-from matplotlib.colors import ListedColormap
-
 
 # ============================================================
-# CPU-ONLY OPERATION
+# CPU ONLY
 # ============================================================
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
+import streamlit as st
+import nibabel as nib
+import numpy as np
+import tempfile
+import time
+import gdown
+import tensorflow as tf
+
+from tensorflow.keras.models import load_model
+from sklearn.preprocessing import MinMaxScaler
+from scipy.ndimage import zoom
+from matplotlib import pyplot as plt
+from matplotlib.colors import ListedColormap
+
 
 # ============================================================
-# STREAMLIT CONFIGURATION
+# STREAMLIT PAGE CONFIGURATION
 # ============================================================
 
 st.set_page_config(
     page_title="3D Glioma Segmentation with U-Net",
-    page_icon="🧠",
     layout="wide"
 )
 
 
 # ============================================================
-# PATHS
+# MODEL SETTINGS
 # ============================================================
 
-# Model is stored directly in the same folder as app.py
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# YOUR NEW GOOGLE DRIVE MODEL
+MODEL_ID = "17StfJrpI3p5zyJsRHJqspFSh5ZspvjhH"
+
+MODEL_URL = (
+    f"https://drive.google.com/uc?id={MODEL_ID}"
+)
+
+MODEL_DIR = "saved_model"
+
+MODEL_FILENAME = (
+    "3D_unet_100_epochs_2_batch_patch_training.keras"
+)
 
 MODEL_PATH = os.path.join(
-    APP_DIR,
-    "3D_unet_100_epochs_2_batch_patch_training.keras"
+    MODEL_DIR,
+    MODEL_FILENAME
+)
+
+# Model input used during your training
+TARGET_SHAPE = (96, 96, 96, 4)
+
+os.makedirs(
+    MODEL_DIR,
+    exist_ok=True
 )
 
 
 # ============================================================
-# MODEL PARAMETERS
+# PAGE TITLE
 # ============================================================
 
-PATCH_SIZE = (96, 96, 96)
-NUM_CHANNELS = 4
-NUM_CLASSES = 4
+st.title(
+    "3D Glioma Segmentation with U-Net"
+)
 
-MODALITIES = ["t1n", "t1c", "t2f", "t2w"]
+st.write(
+    "Upload MRI scans in NIfTI format "
+    "for glioma segmentation."
+)
 
 
 # ============================================================
-# LOAD TRAINED MODEL
+# MODEL DOWNLOAD AND LOADING
 # ============================================================
 
 @st.cache_resource
-def load_trained_model():
+def download_and_load_model():
+
+    # --------------------------------------------------------
+    # Check whether model already exists
+    # --------------------------------------------------------
 
     if not os.path.exists(MODEL_PATH):
 
-        st.error(
-            "The trained model could not be found."
+        st.info(
+            "Downloading trained model from Google Drive. "
+            "This may take a few minutes..."
         )
 
-        st.write("Expected model location:")
+        try:
 
-        st.code(MODEL_PATH)
+            downloaded_file = gdown.download(
+                MODEL_URL,
+                MODEL_PATH,
+                quiet=False
+            )
 
-        return None
+            if (
+                downloaded_file is None
+                or not os.path.exists(MODEL_PATH)
+            ):
+
+                raise FileNotFoundError(
+                    "The model could not be downloaded."
+                )
+
+        except Exception as e:
+
+            st.error(
+                "Failed to download the trained model."
+            )
+
+            st.code(
+                str(e)
+            )
+
+            st.warning(
+                "Please confirm that the Google Drive "
+                "file is shared as 'Anyone with the link' "
+                "with Viewer permission."
+            )
+
+            return None
+
+    # --------------------------------------------------------
+    # Load model
+    # --------------------------------------------------------
 
     try:
 
@@ -86,7 +147,12 @@ def load_trained_model():
     except Exception as e:
 
         st.error(
-            f"Error loading the trained model: {e}"
+            "The model file was downloaded but could "
+            "not be loaded."
+        )
+
+        st.code(
+            str(e)
         )
 
         return None
@@ -96,242 +162,163 @@ def load_trained_model():
 # NORMALIZE MRI VOLUME
 # ============================================================
 
-def normalize_volume(volume):
+def normalize_volume(img_data):
 
-    volume = volume.astype(np.float32)
+    original_shape = img_data.shape
 
-    min_value = np.min(volume)
-    max_value = np.max(volume)
+    scaler = MinMaxScaler()
 
-    if max_value > min_value:
-
-        volume = (
-            volume - min_value
-        ) / (
-            max_value - min_value
-        )
-
-    else:
-
-        volume = np.zeros_like(volume)
-
-    return volume.astype(np.float32)
-
-
-# ============================================================
-# SAVE UPLOADED FILE TEMPORARILY
-# ============================================================
-
-def save_uploaded_file(uploaded_file):
-
-    suffix = ".nii.gz"
-
-    with tempfile.NamedTemporaryFile(
-        delete=False,
-        suffix=suffix
-    ) as tmp:
-
-        tmp.write(
-            uploaded_file.getbuffer()
-        )
-
-        return tmp.name
-
-
-# ============================================================
-# LOAD UPLOADED NIFTI FILE
-# ============================================================
-
-def load_nifti_uploaded_file(uploaded_file):
-
-    tmp_path = save_uploaded_file(
-        uploaded_file
+    normalized = scaler.fit_transform(
+        img_data.reshape(-1, 1)
     )
 
-    try:
+    normalized = normalized.reshape(
+        original_shape
+    )
 
-        image = nib.load(tmp_path)
-
-        data = image.get_fdata()
-
-        affine = image.affine.copy()
-
-        header = image.header.copy()
-
-        return (
-            data,
-            affine,
-            header
-        )
-
-    finally:
-
-        # Delete temporary file after nibabel
-        # has finished loading the data.
-        try:
-
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-
-        except PermissionError:
-
-            # Windows can occasionally hold the file
-            # briefly. The temporary file is not needed
-            # for the rest of the application.
-            pass
+    return normalized.astype(
+        np.float32
+    )
 
 
 # ============================================================
-# PROCESS UPLOADED MRI FILES
+# PROCESS UPLOADED FILES
 # ============================================================
 
-def process_uploaded_files(uploaded_files):
+def process_uploaded_files(
+    uploaded_files
+):
 
     modalities = {}
-
-    affine = None
-    header = None
 
     for uploaded_file in uploaded_files:
 
         file_name = uploaded_file.name.lower()
 
+        # ----------------------------------------------------
+        # Save uploaded file temporarily
+        # ----------------------------------------------------
+
+        tmp_path = None
+
         try:
 
-            data, file_affine, file_header = (
-                load_nifti_uploaded_file(
-                    uploaded_file
+            with tempfile.NamedTemporaryFile(
+                delete=False,
+                suffix=".nii.gz"
+            ) as tmp_file:
+
+                tmp_file.write(
+                    uploaded_file.getbuffer()
                 )
+
+                tmp_path = tmp_file.name
+
+            # ------------------------------------------------
+            # Load NIfTI
+            # ------------------------------------------------
+
+            img = nib.load(
+                tmp_path
             )
+
+            img_data = img.get_fdata()
 
             st.write(
-                f"Loaded **{uploaded_file.name}**: "
-                f"{data.shape}"
+                f"Loaded {uploaded_file.name}: "
+                f"{img_data.shape}"
             )
 
-            # Save reference affine/header
-            if affine is None:
-                affine = file_affine
+            # ------------------------------------------------
+            # Normalize
+            # ------------------------------------------------
 
-            if header is None:
-                header = file_header
+            img_data = normalize_volume(
+                img_data
+            )
 
-            # Normalize MRI modalities
-            if (
-                "t1n" in file_name
-                or "t1c" in file_name
-                or "t2f" in file_name
-                or "t2w" in file_name
-            ):
-
-                data = normalize_volume(data)
-
+            # ------------------------------------------------
             # Identify modality
+            # ------------------------------------------------
+
             if "t1n" in file_name:
 
-                modalities["t1n"] = data
+                modalities["t1n"] = img_data
 
             elif "t1c" in file_name:
 
-                modalities["t1c"] = data
+                modalities["t1c"] = img_data
 
             elif "t2f" in file_name:
 
-                modalities["t2f"] = data
+                modalities["t2f"] = img_data
 
             elif "t2w" in file_name:
 
-                modalities["t2w"] = data
+                modalities["t2w"] = img_data
 
             elif "seg" in file_name:
 
                 modalities["mask"] = (
-                    data.astype(np.int32)
+                    img_data.astype(
+                        np.uint8
+                    )
                 )
 
         except Exception as e:
 
             st.error(
                 f"Error processing "
-                f"{uploaded_file.name}: {e}"
+                f"{uploaded_file.name}: {str(e)}"
             )
 
-    return modalities, affine, header
+        finally:
+
+            # ------------------------------------------------
+            # Safely delete temporary file
+            # ------------------------------------------------
+
+            if (
+                tmp_path is not None
+                and os.path.exists(tmp_path)
+            ):
+
+                try:
+
+                    os.unlink(
+                        tmp_path
+                    )
+
+                except PermissionError:
+
+                    pass
+
+    return modalities
 
 
 # ============================================================
-# CHECK MRI DIMENSIONS
+# RESIZE VOLUME
 # ============================================================
 
-def check_dimensions(modalities):
-
-    shapes = []
-
-    for modality in MODALITIES:
-
-        if modality in modalities:
-
-            shapes.append(
-                modalities[modality].shape
-            )
-
-    if len(shapes) == 0:
-
-        return False
-
-    if len(set(shapes)) != 1:
-
-        st.error(
-            "The four MRI modalities do not have "
-            "the same dimensions."
-        )
-
-        for modality in MODALITIES:
-
-            if modality in modalities:
-
-                st.write(
-                    f"{modality.upper()}: "
-                    f"{modalities[modality].shape}"
-                )
-
-        return False
-
-    return True
-
-
-# ============================================================
-# EXTRACT CENTER PATCH
-# ============================================================
-
-def extract_center_patch(
+def resize_volume(
     volume,
-    patch_size=PATCH_SIZE
+    target_shape
 ):
 
-    start_x = (
-        volume.shape[0] - patch_size[0]
-    ) // 2
+    zoom_factors = (
+        target_shape[0] / volume.shape[0],
+        target_shape[1] / volume.shape[1],
+        target_shape[2] / volume.shape[2]
+    )
 
-    start_y = (
-        volume.shape[1] - patch_size[1]
-    ) // 2
+    resized = zoom(
+        volume,
+        zoom_factors,
+        order=1
+    )
 
-    start_z = (
-        volume.shape[2] - patch_size[2]
-    ) // 2
-
-    patch = volume[
-        start_x:start_x + patch_size[0],
-        start_y:start_y + patch_size[1],
-        start_z:start_z + patch_size[2]
-    ]
-
-    return (
-        patch,
-        start_x,
-        start_y,
-        start_z
+    return resized.astype(
+        np.float32
     )
 
 
@@ -339,9 +326,20 @@ def extract_center_patch(
 # PREPARE MODEL INPUT
 # ============================================================
 
-def prepare_input(modalities):
+def prepare_input(
+    modalities
+):
 
-    required = MODALITIES
+    required = [
+        "t1n",
+        "t1c",
+        "t2f",
+        "t2w"
+    ]
+
+    # --------------------------------------------------------
+    # Check missing modalities
+    # --------------------------------------------------------
 
     missing = [
         modality
@@ -352,19 +350,31 @@ def prepare_input(modalities):
     if missing:
 
         st.error(
-            "Missing MRI modality/modalityies: "
+            "Missing MRI modality: "
             + ", ".join(missing)
         )
 
-        return None
+        return None, None
 
-    if not check_dimensions(modalities):
+    # --------------------------------------------------------
+    # Check shapes
+    # --------------------------------------------------------
 
-        return None
+    shapes = [
+        modalities[m].shape
+        for m in required
+    ]
 
-    original_shape = (
-        modalities["t1n"].shape
-    )
+    if len(set(shapes)) != 1:
+
+        st.error(
+            "The four MRI modalities do not have "
+            "the same dimensions."
+        )
+
+        return None, None
+
+    original_shape = shapes[0]
 
     # --------------------------------------------------------
     # Combine four MRI modalities
@@ -381,75 +391,73 @@ def prepare_input(modalities):
     )
 
     st.write(
-        f"Original MRI shape: {original_shape}"
+        f"Original MRI shape: "
+        f"{original_shape}"
     )
 
     st.write(
-        f"Combined shape: {combined.shape}"
+        f"Combined shape: "
+        f"{combined.shape}"
     )
 
     # --------------------------------------------------------
-    # Extract center patch
+    # Resize to model input size
     # --------------------------------------------------------
 
-    patch, start_x, start_y, start_z = (
-        extract_center_patch(combined)
-    )
+    resized_channels = []
 
-    st.write(
-        f"Patch shape: {patch.shape}"
-    )
+    for channel in range(4):
 
-    # Check patch size
-    if patch.shape != (
-        PATCH_SIZE[0],
-        PATCH_SIZE[1],
-        PATCH_SIZE[2],
-        NUM_CHANNELS
-    ):
-
-        st.error(
-            f"Could not extract the required "
-            f"{PATCH_SIZE} patch."
+        resized_channel = resize_volume(
+            combined[:, :, :, channel],
+            TARGET_SHAPE[:3]
         )
 
-        return None
+        resized_channels.append(
+            resized_channel
+        )
+
+    model_input = np.stack(
+        resized_channels,
+        axis=-1
+    )
+
+    st.write(
+        f"Patch shape: "
+        f"{model_input.shape}"
+    )
 
     # --------------------------------------------------------
     # Add batch dimension
     # --------------------------------------------------------
 
     model_input = np.expand_dims(
-        patch,
+        model_input,
         axis=0
-    ).astype(np.float32)
+    )
 
     st.write(
         f"Final model input shape: "
         f"{model_input.shape}"
     )
 
-    return {
-        "model_input": model_input,
-        "combined": combined,
-        "original_shape": original_shape,
-        "start_x": start_x,
-        "start_y": start_y,
-        "start_z": start_z
-    }
+    return (
+        model_input,
+        combined
+    )
 
 
 # ============================================================
-# MAKE MODEL PREDICTION
+# MAKE PREDICTION
 # ============================================================
 
 def make_prediction(
     model,
-    model_input
+    input_data
 ):
 
     prediction = model.predict(
-        model_input,
+        input_data,
         verbose=0
     )
 
@@ -458,97 +466,46 @@ def make_prediction(
         f"{prediction.shape}"
     )
 
-    # Convert probabilities to class labels
-    predicted_mask = np.argmax(
+    prediction_argmax = np.argmax(
         prediction,
-        axis=-1
+        axis=4
     )[0]
 
     st.write(
         f"Predicted segmentation shape: "
-        f"{predicted_mask.shape}"
-    )
-
-    predicted_classes = np.unique(
-        predicted_mask
+        f"{prediction_argmax.shape}"
     )
 
     st.write(
-        f"Predicted classes: "
-        f"{predicted_classes}"
+        "Predicted classes:",
+        np.unique(
+            prediction_argmax
+        )
     )
 
-    return predicted_mask
+    return prediction_argmax
 
 
 # ============================================================
-# PLACE PATCH BACK INTO FULL BRAIN
+# UPSAMPLE PREDICTION
 # ============================================================
 
-def reconstruct_full_prediction(
-    predicted_patch,
-    original_shape,
-    start_x,
-    start_y,
-    start_z
+def upsample_prediction(
+    prediction,
+    target_shape
 ):
 
-    full_prediction = np.zeros(
-        original_shape,
-        dtype=np.int32
+    zoom_factors = (
+        target_shape[0] / prediction.shape[0],
+        target_shape[1] / prediction.shape[1],
+        target_shape[2] / prediction.shape[2]
     )
 
-    full_prediction[
-        start_x:start_x + PATCH_SIZE[0],
-        start_y:start_y + PATCH_SIZE[1],
-        start_z:start_z + PATCH_SIZE[2]
-    ] = predicted_patch
-
-    return full_prediction
-
-
-# ============================================================
-# PREPARE GROUND TRUTH
-# ============================================================
-
-def prepare_ground_truth(
-    ground_truth,
-    original_shape
-):
-
-    if ground_truth is None:
-
-        return None
-
-    ground_truth = (
-        ground_truth.astype(np.int32)
+    return zoom(
+        prediction,
+        zoom_factors,
+        order=0
     )
-
-    # BraTS convention:
-    # label 4 represents ET.
-    # Model uses label 3 for ET.
-
-    ground_truth[
-        ground_truth == 4
-    ] = 3
-
-    return ground_truth
-
-
-# ============================================================
-# CREATE SEGMENTATION COLORMAP
-# ============================================================
-
-def create_segmentation_colormap():
-
-    colors = [
-        "black",
-        "red",
-        "green",
-        "blue"
-    ]
-
-    return ListedColormap(colors)
 
 
 # ============================================================
@@ -558,11 +515,13 @@ def create_segmentation_colormap():
 def visualize_results(
     original_data,
     prediction,
-    ground_truth=None,
-    sample_name=""
+    ground_truth=None
 ):
 
-    # T1c = second channel
+    # --------------------------------------------------------
+    # T1c is channel 1
+    # --------------------------------------------------------
+
     image_data = (
         original_data[:, :, :, 1]
     )
@@ -571,342 +530,184 @@ def visualize_results(
         image_data.shape[2] - 1
     )
 
-    slice_numbers = [
+    slice_indices = [
         min(50, max_slice),
         min(75, max_slice),
         min(90, max_slice)
     ]
 
-    # Remove duplicate slices
-    slice_numbers = list(
-        dict.fromkeys(slice_numbers)
-    )
-
-    cmap = create_segmentation_colormap()
-
-    has_ground_truth = (
-        ground_truth is not None
-    )
-
     number_of_columns = (
-        4 if has_ground_truth else 2
+        3
+        if ground_truth is not None
+        else 2
     )
 
     fig, axes = plt.subplots(
-        len(slice_numbers),
+        3,
         number_of_columns,
-        figsize=(
-            16 if has_ground_truth else 10,
-            12
-        ),
-        squeeze=False
+        figsize=(12, 9)
     )
 
-    # --------------------------------------------------------
-    # Titles
-    # --------------------------------------------------------
+    # Handle case where axes isn't 2D
+    axes = np.asarray(axes)
 
-    if has_ground_truth:
+    if axes.ndim == 1:
 
-        titles = [
-            "Original Image",
-            "Ground Truth",
-            "Predicted Mask",
-            "Difference Map"
-        ]
-
-    else:
-
-        titles = [
-            "Original Image",
-            "Predicted Mask"
-        ]
-
-    for column, title in enumerate(titles):
-
-        axes[0, column].set_title(
-            title,
-            fontsize=14,
-            fontweight="bold"
+        axes = axes.reshape(
+            3,
+            number_of_columns
         )
 
-    # --------------------------------------------------------
-    # Plot slices
-    # --------------------------------------------------------
-
-    for row, slice_num in enumerate(
-        slice_numbers
+    for i, slice_idx in enumerate(
+        slice_indices
     ):
 
-        img_slice = (
-            image_data[:, :, slice_num]
-        )
-
-        pred_slice = (
-            prediction[:, :, slice_num]
-        )
+        # ----------------------------------------------------
+        # MRI
+        # ----------------------------------------------------
 
         img_slice = np.rot90(
-            img_slice
+            image_data[
+                :, :,
+                slice_idx
+            ]
         )
+
+        axes[i, 0].imshow(
+            img_slice,
+            cmap="gray"
+        )
+
+        axes[i, 0].set_title(
+            f"Original T1c - Slice {slice_idx}"
+        )
+
+        axes[i, 0].axis("off")
+
+        # ----------------------------------------------------
+        # Prediction
+        # ----------------------------------------------------
 
         pred_slice = np.rot90(
-            pred_slice
+            prediction[
+                :, :,
+                slice_idx
+            ]
         )
 
-        # Normalize contrast
-        img_min = img_slice.min()
-        img_max = img_slice.max()
-
-        if img_max > img_min:
-
-            img_display = (
-                img_slice - img_min
-            ) / (
-                img_max - img_min
-            )
-
-        else:
-
-            img_display = (
-                np.zeros_like(img_slice)
-            )
-
-        # Gamma correction
-        img_display = np.power(
-            img_display,
-            0.7
+        axes[i, 1].imshow(
+            img_slice,
+            cmap="gray"
         )
 
-        # ----------------------------------------------------
-        # Original image
-        # ----------------------------------------------------
-
-        axes[row, 0].imshow(
-            img_display,
-            cmap="gray",
+        axes[i, 1].imshow(
+            pred_slice,
+            cmap="jet",
+            alpha=0.55,
             vmin=0,
-            vmax=1
+            vmax=3
         )
 
-        axes[row, 0].set_ylabel(
-            f"Slice {slice_num}",
-            fontsize=11,
-            fontweight="bold"
+        axes[i, 1].set_title(
+            f"Predicted Segmentation - Slice {slice_idx}"
         )
 
-        axes[row, 0].set_xticks([])
-        axes[row, 0].set_yticks([])
+        axes[i, 1].axis("off")
 
         # ----------------------------------------------------
-        # Ground truth + prediction
+        # Ground truth
         # ----------------------------------------------------
 
-        if has_ground_truth:
+        if ground_truth is not None:
 
             gt_slice = np.rot90(
-                ground_truth[:, :, slice_num]
+                ground_truth[
+                    :, :,
+                    slice_idx
+                ]
             )
 
-            axes[row, 1].imshow(
-                img_display,
-                cmap="gray",
-                vmin=0,
-                vmax=1
+            axes[i, 2].imshow(
+                img_slice,
+                cmap="gray"
             )
 
-            gt_display = axes[row, 1].imshow(
+            axes[i, 2].imshow(
                 gt_slice,
-                cmap=cmap,
+                cmap="jet",
+                alpha=0.55,
                 vmin=0,
-                vmax=3,
-                alpha=0.6
+                vmax=3
             )
 
-            axes[row, 1].set_xticks([])
-            axes[row, 1].set_yticks([])
-
-            # Prediction
-            axes[row, 2].imshow(
-                img_display,
-                cmap="gray",
-                vmin=0,
-                vmax=1
+            axes[i, 2].set_title(
+                f"Ground Truth - Slice {slice_idx}"
             )
 
-            pred_display = axes[row, 2].imshow(
-                pred_slice,
-                cmap=cmap,
-                vmin=0,
-                vmax=3,
-                alpha=0.6
-            )
+            axes[i, 2].axis("off")
 
-            axes[row, 2].set_xticks([])
-            axes[row, 2].set_yticks([])
-
-            # ------------------------------------------------
-            # Difference map
-            # ------------------------------------------------
-
-            diff_slice = (
-                gt_slice.astype(float)
-                - pred_slice.astype(float)
-            )
-
-            axes[row, 3].imshow(
-                img_display,
-                cmap="gray",
-                vmin=0,
-                vmax=1
-            )
-
-            axes[row, 3].imshow(
-                diff_slice,
-                cmap="RdBu_r",
-                vmin=-3,
-                vmax=3,
-                alpha=0.8
-            )
-
-            axes[row, 3].set_xticks([])
-            axes[row, 3].set_yticks([])
-
-        else:
-
-            axes[row, 1].imshow(
-                img_display,
-                cmap="gray",
-                vmin=0,
-                vmax=1
-            )
-
-            axes[row, 1].imshow(
-                pred_slice,
-                cmap=cmap,
-                vmin=0,
-                vmax=3,
-                alpha=0.6
-            )
-
-            axes[row, 1].set_xticks([])
-            axes[row, 1].set_yticks([])
-
-    # --------------------------------------------------------
-    # Colorbar
-    # --------------------------------------------------------
-
-    if has_ground_truth:
-
-        cbar = fig.colorbar(
-            gt_display,
-            ax=axes[:, 1:3],
-            orientation="horizontal",
-            fraction=0.05,
-            pad=0.08
-        )
-
-    else:
-
-        cbar = fig.colorbar(
-            axes[0, 1].images[-1],
-            ax=axes[:, 1],
-            orientation="horizontal",
-            fraction=0.05,
-            pad=0.08
-        )
-
-    cbar.set_ticks(
-        [0, 1, 2, 3]
-    )
-
-    cbar.set_ticklabels(
-        [
-            "Background",
-            "NETC",
-            "SNFH",
-            "ET"
-        ]
-    )
-
-    cbar.set_label(
-        "Tumor Regions",
-        fontweight="bold"
-    )
-
-    # --------------------------------------------------------
-    # Figure title
-    # --------------------------------------------------------
-
-    if sample_name:
-
-        fig.suptitle(
-            "Brain Tumor Segmentation Results\n"
-            f"Sample: {sample_name}",
-            fontsize=16,
-            fontweight="bold"
-        )
-
-    else:
-
-        fig.suptitle(
-            "Brain Tumor Segmentation Results",
-            fontsize=16,
-            fontweight="bold"
-        )
-
-    plt.tight_layout(
-        rect=[
-            0,
-            0.05,
-            1,
-            0.93
-        ]
-    )
+    plt.tight_layout()
 
     return fig
 
 
 # ============================================================
-# SEGMENTATION STATISTICS
+# DOWNLOAD PREDICTION
 # ============================================================
 
-def calculate_segmentation_statistics(
+def create_nifti_download(
     prediction
 ):
 
-    total_voxels = prediction.size
+    tmp_path = None
 
-    background = np.sum(
-        prediction == 0
-    )
+    try:
 
-    netc = np.sum(
-        prediction == 1
-    )
+        with tempfile.NamedTemporaryFile(
+            suffix=".nii.gz",
+            delete=False
+        ) as tmp_file:
 
-    snfh = np.sum(
-        prediction == 2
-    )
+            tmp_path = tmp_file.name
 
-    et = np.sum(
-        prediction == 3
-    )
+        pred_img = nib.Nifti1Image(
+            prediction.astype(
+                np.int32
+            ),
+            affine=np.eye(4)
+        )
 
-    tumor = (
-        netc
-        + snfh
-        + et
-    )
+        nib.save(
+            pred_img,
+            tmp_path
+        )
 
-    return {
-        "Total voxels": total_voxels,
-        "Background": background,
-        "NETC": netc,
-        "SNFH": snfh,
-        "ET": et,
-        "Total tumor voxels": tumor
-    }
+        # Read file into memory
+        with open(
+            tmp_path,
+            "rb"
+        ) as f:
+
+            pred_data = f.read()
+
+        return pred_data
+
+    finally:
+
+        if (
+            tmp_path is not None
+            and os.path.exists(tmp_path)
+        ):
+
+            try:
+
+                os.unlink(
+                    tmp_path
+                )
+
+            except PermissionError:
+
+                pass
 
 
 # ============================================================
@@ -916,20 +717,7 @@ def calculate_segmentation_statistics(
 def main():
 
     # --------------------------------------------------------
-    # HEADER
-    # --------------------------------------------------------
-
-    st.title(
-        "3D Glioma Segmentation with U-Net"
-    )
-
-    st.write(
-        "Upload MRI scans in NIfTI format "
-        "for glioma segmentation."
-    )
-
-    # --------------------------------------------------------
-    # INSTRUCTIONS
+    # Instructions
     # --------------------------------------------------------
 
     with st.expander(
@@ -938,60 +726,60 @@ def main():
 
         st.markdown(
             """
-            ### Upload your MRI scans
+            ### How to use this app
 
-            Upload all four MRI modalities belonging to
-            the **same patient**:
+            **1. Upload all four MRI modalities:**
 
-            - **T1n** — Native T1
-            - **T1c** — Contrast-enhanced T1
-            - **T2f** — T2-FLAIR
-            - **T2w** — T2-weighted
+            - T1n
+            - T1c
+            - T2f
+            - T2w
 
-            Files should be in **NIfTI format**:
+            **2. Files must be in NIfTI format:**
 
-            `.nii` or `.nii.gz`
+            - `.nii`
+            - `.nii.gz`
 
-            ### Optional ground truth
+            **3. Optionally upload a segmentation mask**
 
-            You may also upload the patient's segmentation
-            file containing **`seg`** in the filename.
+            A segmentation file should contain `seg`
+            in its filename.
 
-            If a segmentation mask is uploaded, the app will
-            display:
+            **4. Click "Process and Predict".**
 
-            - Ground truth
-            - Model prediction
-            - Difference map
+            **5. View the predicted segmentation.**
 
-            ### Prediction
+            **6. Download the predicted segmentation
+            as a NIfTI file.**
 
-            The trained 3D U-Net uses a:
+            ---
+            
+            **Model:** 3D U-Net
 
-            **96 × 96 × 96 × 4**
+            **Input:** 96 × 96 × 96 × 4
 
-            input patch.
+            **MRI modalities:** T1n, T1c, T2f, T2w
 
-            The application extracts a center patch from the
-            uploaded MRI volumes and performs segmentation.
-
-            **Important:** This is a research/demo application
-            and should not be used for clinical diagnosis.
+            **Execution:** CPU
             """
         )
 
     # --------------------------------------------------------
-    # LOAD MODEL
+    # Load model
     # --------------------------------------------------------
 
-    model = load_trained_model()
+    model = download_and_load_model()
 
     if model is None:
+
+        st.error(
+            "The trained model could not be loaded."
+        )
 
         return
 
     # --------------------------------------------------------
-    # MODEL INFORMATION
+    # Model information
     # --------------------------------------------------------
 
     with st.expander(
@@ -999,32 +787,26 @@ def main():
     ):
 
         st.write(
-            f"Model file: "
-            f"{os.path.basename(MODEL_PATH)}"
+            "Model input shape:",
+            model.input_shape
         )
 
         st.write(
-            f"Model input shape: "
-            f"{model.input_shape}"
+            "Model output shape:",
+            model.output_shape
         )
 
         st.write(
-            f"Model output shape: "
-            f"{model.output_shape}"
+            "Model file:",
+            MODEL_FILENAME
         )
 
         st.write(
-            f"Patch size: "
-            f"{PATCH_SIZE}"
-        )
-
-        st.write(
-            f"Number of classes: "
-            f"{NUM_CLASSES}"
+            "Execution device: CPU"
         )
 
     # --------------------------------------------------------
-    # FILE UPLOADER
+    # Upload MRI files
     # --------------------------------------------------------
 
     st.subheader(
@@ -1035,13 +817,9 @@ def main():
         "Upload MRI scans in NIfTI format",
         type=[
             "nii",
-            "gz"
+            "nii.gz"
         ],
-        accept_multiple_files=True,
-        help=(
-            "Upload T1n, T1c, T2f and T2w "
-            "files from the same patient."
-        )
+        accept_multiple_files=True
     )
 
     if uploaded_files:
@@ -1058,121 +836,115 @@ def main():
             )
 
     # --------------------------------------------------------
-    # PREDICTION BUTTON
+    # Process
     # --------------------------------------------------------
 
-    if uploaded_files and len(uploaded_files) >= 4:
-
-        st.divider()
+    if (
+        uploaded_files
+        and len(uploaded_files) >= 4
+    ):
 
         if st.button(
-            "🧠 Process and Predict",
-            type="primary",
-            use_container_width=True
+            "Process and Predict",
+            type="primary"
         ):
 
             # ------------------------------------------------
-            # PROCESS FILES
+            # Process files
             # ------------------------------------------------
 
             with st.spinner(
-                "Loading and processing MRI scans..."
+                "Processing MRI scans..."
             ):
 
-                modalities, affine, header = (
+                modalities = (
                     process_uploaded_files(
                         uploaded_files
                     )
                 )
 
-            # ------------------------------------------------
-            # CHECK REQUIRED MODALITIES
-            # ------------------------------------------------
+            required = [
+                "t1n",
+                "t1c",
+                "t2f",
+                "t2w"
+            ]
 
             missing = [
-                modality
-                for modality in MODALITIES
-                if modality not in modalities
+                m
+                for m in required
+                if m not in modalities
             ]
 
             if missing:
 
                 st.error(
-                    "The following required MRI "
-                    "modalities are missing:"
+                    "Missing MRI modality: "
+                    + ", ".join(missing)
                 )
 
-                for modality in missing:
+                return
 
-                    st.write(
-                        f"• {modality.upper()}"
+            # ------------------------------------------------
+            # Prepare input
+            # ------------------------------------------------
+
+            input_data, original_data = (
+                prepare_input(
+                    modalities
+                )
+            )
+
+            if input_data is None:
+
+                return
+
+            # ------------------------------------------------
+            # Ground truth if supplied
+            # ------------------------------------------------
+
+            ground_truth = (
+                modalities.get(
+                    "mask",
+                    None
+                )
+            )
+
+            if ground_truth is not None:
+
+                if ground_truth.shape != (
+                    original_data.shape[:3]
+                ):
+
+                    ground_truth = zoom(
+                        ground_truth,
+                        (
+                            original_data.shape[0]
+                            / ground_truth.shape[0],
+
+                            original_data.shape[1]
+                            / ground_truth.shape[1],
+
+                            original_data.shape[2]
+                            / ground_truth.shape[2]
+                        ),
+                        order=0
                     )
 
-                st.info(
-                    "Please make sure the filenames "
-                    "contain t1n, t1c, t2f and t2w."
-                )
-
-                return
-
-            # ------------------------------------------------
-            # PREPARE MODEL INPUT
-            # ------------------------------------------------
-
-            prepared = prepare_input(
-                modalities
-            )
-
-            if prepared is None:
-
-                return
-
-            model_input = (
-                prepared["model_input"]
-            )
-
-            combined = (
-                prepared["combined"]
-            )
-
-            original_shape = (
-                prepared["original_shape"]
-            )
-
-            start_x = (
-                prepared["start_x"]
-            )
-
-            start_y = (
-                prepared["start_y"]
-            )
-
-            start_z = (
-                prepared["start_z"]
-            )
-
-            # ------------------------------------------------
-            # GROUND TRUTH
-            # ------------------------------------------------
-
-            ground_truth = None
-
-            if "mask" in modalities:
+                # BraTS label conversion
+                ground_truth[
+                    ground_truth == 4
+                ] = 3
 
                 ground_truth = (
-                    prepare_ground_truth(
-                        modalities["mask"],
-                        original_shape
+                    ground_truth.astype(
+                        np.int32
                     )
                 )
 
             # ------------------------------------------------
-            # MODEL PREDICTION
+            # Prediction
             # ------------------------------------------------
-
-            st.subheader(
-                "Model Prediction"
-            )
 
             with st.spinner(
                 "Running model prediction. "
@@ -1181,33 +953,34 @@ def main():
 
                 start_time = time.time()
 
-                predicted_patch = (
-                    make_prediction(
-                        model,
-                        model_input
+                prediction = make_prediction(
+                    model,
+                    input_data
+                )
+
+                # Resize prediction back to
+                # original MRI dimensions
+
+                prediction = (
+                    upsample_prediction(
+                        prediction,
+                        original_data.shape[:3]
+                    )
+                )
+
+                prediction = (
+                    prediction.astype(
+                        np.int32
                     )
                 )
 
                 elapsed_time = (
-                    time.time() - start_time
+                    time.time()
+                    - start_time
                 )
 
             # ------------------------------------------------
-            # RECONSTRUCT FULL VOLUME
-            # ------------------------------------------------
-
-            prediction = (
-                reconstruct_full_prediction(
-                    predicted_patch,
-                    original_shape,
-                    start_x,
-                    start_y,
-                    start_z
-                )
-            )
-
-            # ------------------------------------------------
-            # SUCCESS MESSAGE
+            # Success
             # ------------------------------------------------
 
             st.success(
@@ -1215,89 +988,13 @@ def main():
                 f"{elapsed_time:.2f} seconds."
             )
 
-            # ------------------------------------------------
-            # PREDICTED CLASSES
-            # ------------------------------------------------
-
-            predicted_classes = (
+            st.write(
+                "**Predicted classes:**",
                 np.unique(prediction)
             )
 
-            st.write(
-                "**Predicted classes:**",
-                predicted_classes
-            )
-
             # ------------------------------------------------
-            # CLASS INTERPRETATION
-            # ------------------------------------------------
-
-            class_names = {
-                0: "Background",
-                1: "NETC",
-                2: "SNFH",
-                3: "ET"
-            }
-
-            st.subheader(
-                "Detected Segmentation Classes"
-            )
-
-            for class_id in predicted_classes:
-
-                st.write(
-                    f"**Class {class_id}:** "
-                    f"{class_names.get(class_id, 'Unknown')}"
-                )
-
-            # ------------------------------------------------
-            # STATISTICS
-            # ------------------------------------------------
-
-            st.subheader(
-                "Segmentation Statistics"
-            )
-
-            statistics = (
-                calculate_segmentation_statistics(
-                    prediction
-                )
-            )
-
-            col1, col2, col3, col4 = (
-                st.columns(4)
-            )
-
-            with col1:
-
-                st.metric(
-                    "NETC voxels",
-                    f"{statistics['NETC']:,}"
-                )
-
-            with col2:
-
-                st.metric(
-                    "SNFH voxels",
-                    f"{statistics['SNFH']:,}"
-                )
-
-            with col3:
-
-                st.metric(
-                    "ET voxels",
-                    f"{statistics['ET']:,}"
-                )
-
-            with col4:
-
-                st.metric(
-                    "Total tumor voxels",
-                    f"{statistics['Total tumor voxels']:,}"
-                )
-
-            # ------------------------------------------------
-            # VISUALIZATION
+            # Visualization
             # ------------------------------------------------
 
             st.subheader(
@@ -1305,106 +1002,55 @@ def main():
             )
 
             fig = visualize_results(
-                combined,
+                original_data,
                 prediction,
-                ground_truth,
-                sample_name=(
-                    uploaded_files[0].name
-                )
+                ground_truth
             )
 
             st.pyplot(
-                fig,
-                use_container_width=True
+                fig
             )
 
-            plt.close(fig)
+            plt.close(
+                fig
+            )
 
             # ------------------------------------------------
-            # DOWNLOAD PREDICTION
+            # Download
             # ------------------------------------------------
 
             st.subheader(
                 "Download Prediction"
             )
 
-            # Use the original MRI affine when available.
-            if affine is None:
-
-                affine = np.eye(4)
-
-            # Create NIfTI completely in memory.
-            prediction_img = nib.Nifti1Image(
-                prediction.astype(np.int32),
-                affine
+            pred_data = (
+                create_nifti_download(
+                    prediction
+                )
             )
-
-            # Set data type explicitly.
-            prediction_img.set_data_dtype(
-                np.int32
-            )
-
-            # Save to a temporary file.
-            download_path = os.path.join(
-                tempfile.gettempdir(),
-                "glioma_segmentation.nii.gz"
-            )
-
-            nib.save(
-                prediction_img,
-                download_path
-            )
-
-            # Read bytes before presenting
-            # the download button.
-            with open(
-                download_path,
-                "rb"
-            ) as f:
-
-                prediction_bytes = f.read()
 
             st.download_button(
                 label=(
-                    "⬇️ Download Segmentation "
+                    "Download Segmentation "
                     "(NIfTI)"
                 ),
-                data=prediction_bytes,
+                data=pred_data,
                 file_name=(
                     "glioma_segmentation.nii.gz"
                 ),
-                mime="application/gzip",
-                use_container_width=True
+                mime=(
+                    "application/octet-stream"
+                )
             )
 
-            # Do NOT delete the file immediately here.
-            # This avoids the Windows WinError 32 problem.
-
-            # ------------------------------------------------
-            # OPTIONAL GROUND TRUTH NOTE
-            # ------------------------------------------------
-
-            if ground_truth is not None:
-
-                st.success(
-                    "Ground truth segmentation detected. "
-                    "The visualization includes the "
-                    "ground truth and difference map."
-                )
-
-            else:
-
-                st.info(
-                    "No ground truth segmentation file "
-                    "was uploaded. The displayed result "
-                    "is the model prediction only."
-                )
-
-    elif uploaded_files and len(uploaded_files) < 4:
+    elif (
+        uploaded_files
+        and len(uploaded_files) < 4
+    ):
 
         st.warning(
-            "Please upload all four MRI modalities: "
-            "T1n, T1c, T2f and T2w."
+            "Please upload all four MRI "
+            "modalities: T1n, T1c, T2f and T2w."
         )
 
 
